@@ -1,10 +1,66 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /users/{userId} { allow read: if request.auth != null; allow create: if request.auth != null && request.auth.uid == userId && (!('fssai' in request.resource.data) || request.resource.data.fssai.status != 'verified'); allow update: if request.auth != null && request.auth.uid == userId && (!('fssai' in request.resource.data) || request.resource.data.fssai.status != 'verified' || (('fssai' in resource.data) && resource.data.fssai.status == 'verified' && request.resource.data.fssai == resource.data.fssai)); }
-    match /listings/{listingId} { allow read: if request.auth != null; allow create: if request.auth != null && request.resource.data.sharerId == request.auth.uid; allow update, delete: if request.auth != null && resource.data.sharerId == request.auth.uid; }
-    match /bookings/{bookingId} { allow read: if request.auth != null && (resource.data.seekerId == request.auth.uid || resource.data.sharerId == request.auth.uid); allow create: if request.auth != null && request.resource.data.seekerId == request.auth.uid; allow update: if request.auth != null && (resource.data.sharerId == request.auth.uid || (resource.data.seekerId == request.auth.uid && resource.data.status == 'confirmed' && request.resource.data.status == 'collected')); }
-    match /reviews/{reviewId} { allow read: if request.auth != null; allow create: if request.auth != null && request.resource.data.seekerId == request.auth.uid; }
-    match /notifications/{notificationId} { allow read, update: if request.auth != null && resource.data.userId == request.auth.uid; allow create: if request.auth != null; }
+    function signedIn() { return request.auth != null; }
+    function ownsProfile(userId) { return signedIn() && request.auth.uid == userId; }
+    function editableFssai() {
+      // A user may submit a new pending certificate, but never give themselves a verified badge.
+      return !('fssai' in request.resource.data)
+        || request.resource.data.fssai.status != 'verified'
+        || (('fssai' in resource.data) && request.resource.data.fssai == resource.data.fssai);
+    }
+    function isVerifiedPaidSharer() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.fssai.status == 'verified';
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if ownsProfile(userId)
+        && request.resource.data.id == userId
+        && request.resource.data.trustScore == 0
+        && (!('fssai' in request.resource.data) || request.resource.data.fssai.status != 'verified');
+      allow update: if ownsProfile(userId)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['id', 'trustScore', 'reviewCount', 'ratingTotal'])
+        && editableFssai();
+      allow delete: if false;
+    }
+
+    match /listings/{listingId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.sharerId == request.auth.uid
+        && (request.resource.data.listingMode != 'sale' || isVerifiedPaidSharer());
+      // The listing author and creation time are provenance fields and cannot be changed.
+      allow update: if signedIn()
+        && resource.data.sharerId == request.auth.uid
+        && request.resource.data.sharerId == resource.data.sharerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && (request.resource.data.listingMode != 'sale' || isVerifiedPaidSharer());
+      // Deletion is handled by a callable function that checks for existing bookings.
+      allow delete: if false;
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if signedIn()
+        && (resource.data.seekerId == request.auth.uid || resource.data.sharerId == request.auth.uid);
+      // Callable Functions derive booking parties and enforce valid state transitions.
+      allow create, update, delete: if false;
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if signedIn();
+      // A callable function requires one collected booking and permits only one review per booking.
+      allow create, update, delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read == true;
+      // Notifications are generated only by trusted server code.
+      allow create, delete: if false;
+    }
   }
 }

@@ -41,13 +41,16 @@ The two seeded sharer accounts are marked **demo FSSAI-verified** so you can dem
 
 1. Create a Firebase project and enable **Authentication → Email/Password**, Firestore Database, and Storage.
 2. Copy `.env.example` to `.env.local` and add your Web app Firebase configuration values.
-3. Install the Firebase CLI, authenticate, then deploy the rules and index:
+3. Install the server dependencies, then install the Firebase CLI, authenticate, and deploy the rules, index, Storage rules, and protected server actions:
 
 ```bash
+cd functions
+npm install
+cd ..
 npm install -g firebase-tools
 firebase login
 firebase use YOUR_PROJECT_ID
-firebase deploy --only firestore:rules,firestore:indexes,storage
+firebase deploy --only firestore:rules,firestore:indexes,storage,functions
 ```
 
 4. Start the app with `npm run dev`.
@@ -58,7 +61,13 @@ To use the Emulator Suite, set `VITE_USE_FIREBASE_EMULATORS=true` in `.env.local
 firebase emulators:start
 ```
 
-The client will automatically point Auth, Firestore, and Storage to `127.0.0.1` ports declared in `firebase.json`.
+The client automatically points Auth, Firestore, Storage, and Functions to `127.0.0.1` ports declared in `firebase.json`.
+
+### Protected marketplace actions
+
+In Firebase mode, bookings, confirmation/rejection, collection, reviews, notifications, trust-score calculation, and meal deletion run through Firebase Callable Functions. The client cannot manufacture a booking for a different listing, write a notification, increment a trust score, submit more than one review, or confirm the final portion twice. `functions/index.js` uses Firestore transactions to make the confirm-and-decrement step atomic.
+
+This protection is active only after the Functions deployment above. The published Vercel demo remains intentionally local-demo mode until Firebase environment variables and Functions are configured in Vercel.
 
 ## Live location for apartment and IT-park communities
 
@@ -114,4 +123,4 @@ storage.rules           # listing image upload rules
 
 ## Notes for a production iteration
 
-The MVP deliberately performs booking notifications and inventory updates in the client so it stays easy to demo. In production, move those operations to trusted Cloud Functions/transactions to enforce inventory and prevent spoofed notification writes. Add stronger validation, server-side role checks, moderation, and a geospatial index such as GeoFirestore or geohash before supporting larger radius searches.
+Booking, notifications, review eligibility, trust-score aggregation, and inventory confirmation are server-enforced through Callable Functions and Firestore transactions. Next production steps: Firebase Rules Emulator tests, moderation, food-safety fields (ingredients, allergens, preparation/storage guidance), and a Circle/community model alongside geospatial search.

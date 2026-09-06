@@ -1,7 +1,8 @@
 import { createUserWithEmailAndPassword, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
-import { addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
+import { addDoc, collection, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where } from 'firebase/firestore';
+import { httpsCallable } from 'firebase/functions';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, firebaseEnabled, storage } from './firebase';
+import { auth, db, firebaseEnabled, functions, storage } from './firebase';
 import { demoListings, demoUsers } from '../seed/demoData';
 
 const STORE_KEY = 'tiffi-circle-demo-v1';
@@ -88,7 +89,7 @@ export const api = {
   async deleteListing(listingId, sharerId) {
     // Recheck at deletion time so an edit screen left open cannot remove a newly requested meal.
     if (!await api.canDeleteListing(listingId, sharerId)) throw new Error('This meal already has a booking request.');
-    if (firebaseEnabled) return deleteDoc(doc(db, 'listings', listingId));
+    if (firebaseEnabled) return (await httpsCallable(functions, 'deleteListing')({ listingId })).data;
     const state = localState(); state.listings = state.listings.filter((listing) => listing.id !== listingId); saveLocal(state);
   },
   subscribeBookings(userId, callback) {
@@ -103,15 +104,20 @@ export const api = {
   },
   async createBooking({ listing, seekerId, exchangeOffer = '' }) {
     if (listing.availableUntil && new Date(listing.availableUntil) <= new Date()) throw new Error('This meal’s pickup window has closed.');
+    if (firebaseEnabled) return (await httpsCallable(functions, 'createBooking')({ listingId: listing.id, exchangeOffer })).data;
     const bookingType = listing.listingMode === 'exchange' ? 'exchange' : listing.listingMode === 'free' ? 'free' : 'sale';
     const data = { listingId: listing.id, seekerId, sharerId: listing.sharerId, bookingType, exchangeOffer: exchangeOffer.trim(), status: 'requested', requestedAt: firebaseEnabled ? serverTimestamp() : now() };
-    if (firebaseEnabled) { const booking = await addDoc(collection(db, 'bookings'), data); await api.createNotification(listing.sharerId, 'booking_requested', { bookingId: booking.id, title: listing.title }); return { id: booking.id, ...data }; }
     const state = localState(); const booking = { id: id('booking'), ...data }; state.bookings.push(booking); state.notifications.unshift(created({ id: id('notice'), userId: listing.sharerId, type: 'booking_requested', payload: { bookingId: booking.id, title: listing.title }, read: false })); saveLocal(state); return clone(booking);
   },
   async updateBooking(booking, status) {
+    if (firebaseEnabled) {
+      if (status === 'confirmed' || status === 'rejected') return (await httpsCallable(functions, 'respondToBooking')({ bookingId: booking.id, status })).data;
+      if (status === 'collected') return (await httpsCallable(functions, 'markBookingCollected')({ bookingId: booking.id })).data;
+      throw new Error('That booking update is not allowed.');
+    }
     const timestampField = status === 'confirmed' ? 'confirmedAt' : status === 'collected' ? 'collectedAt' : 'updatedAt';
     const changes = { status, [timestampField]: firebaseEnabled ? serverTimestamp() : now() };
-    if (firebaseEnabled) await updateDoc(doc(db, 'bookings', booking.id), changes); else updateLocal('bookings', booking.id, changes);
+    updateLocal('bookings', booking.id, changes);
     if (status === 'confirmed') {
       const listing = await api.getListing(booking.listingId);
       if (listing) { const qtyAvailable = Math.max(0, listing.qtyAvailable - 1); if (firebaseEnabled) await updateDoc(doc(db, 'listings', listing.id), { qtyAvailable }); else updateLocal('listings', listing.id, { qtyAvailable }); }
@@ -120,11 +126,12 @@ export const api = {
     if (status === 'rejected') await api.createNotification(booking.seekerId, 'booking_rejected', { bookingId: booking.id });
   },
   async createReview(review) {
+    if (firebaseEnabled) return (await httpsCallable(functions, 'createReview')({ bookingId: review.bookingId, rating: review.rating, comment: review.comment })).data;
     const data = { ...review, rating: Number(review.rating), createdAt: firebaseEnabled ? serverTimestamp() : now() };
-    if (firebaseEnabled) await addDoc(collection(db, 'reviews'), data); else { const state = localState(); state.reviews.push({ id: id('review'), ...data }); saveLocal(state); }
-    const all = firebaseEnabled ? (await getDocs(query(collection(db, 'reviews'), where('sharerId', '==', review.sharerId), limit(100)))).docs.map(fromSnapshot) : localState().reviews.filter((r) => r.sharerId === review.sharerId);
+    { const state = localState(); state.reviews.push({ id: id('review'), ...data }); saveLocal(state); }
+    const all = localState().reviews.filter((r) => r.sharerId === review.sharerId);
     const trustScore = Math.round((all.reduce((sum, item) => sum + Number(item.rating), 0) / all.length) * 10) / 10;
-    if (firebaseEnabled) await updateDoc(doc(db, 'users', review.sharerId), { trustScore }); else updateLocal('users', review.sharerId, { trustScore });
+    updateLocal('users', review.sharerId, { trustScore });
   },
   subscribeReviews(sharerId, callback) {
     if (firebaseEnabled) return onSnapshot(query(collection(db, 'reviews'), where('sharerId', '==', sharerId)), (snapshot) => callback(snapshot.docs.map(fromSnapshot).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))));
@@ -136,7 +143,7 @@ export const api = {
   },
   async createNotification(userId, type, payload) {
     const data = { userId, type, payload, read: false, createdAt: firebaseEnabled ? serverTimestamp() : now() };
-    if (firebaseEnabled) return addDoc(collection(db, 'notifications'), data);
+    if (firebaseEnabled) throw new Error('Notifications are created by trusted server actions.');
     const state = localState(); state.notifications.unshift({ id: id('notice'), ...data }); saveLocal(state);
   },
   async markNotificationRead(notificationId) { if (firebaseEnabled) return updateDoc(doc(db, 'notifications', notificationId), { read: true }); return updateLocal('notifications', notificationId, { read: true }); },
