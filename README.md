@@ -1,5 +1,7 @@
 # TiffiCircle MVP
 
+**Case study:** [TiffiCircle product case study (PDF)](https://github.com/sheetal-git2019/TiffiCircle/blob/main/docs/TiffiCircle_Case_Study.pdf)
+
 TiffiCircle is a lightweight, location-aware web app for neighbours to share extra **vegetarian and Jain home-cooked meals**. It is a React + Firebase MVP with a local, seeded demo mode so the core product flow is runnable immediately.
 
 ## What works
